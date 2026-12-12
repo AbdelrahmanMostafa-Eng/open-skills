@@ -49,6 +49,7 @@ Every skill here is one Markdown file (`SKILL.md`) plus optional examples. **You
 | [unit-test-writer](skills/unit-test-writer/SKILL.md) | Writes focused unit tests (normal, edge and error cases) in the project's own test style |
 | [merge-conflict-helper](skills/merge-conflict-helper/SKILL.md) | Resolves git merge and rebase conflicts by keeping what both sides meant |
 | [dockerfile-reviewer](skills/dockerfile-reviewer/SKILL.md) | Reviews a Dockerfile for size, build speed and security, and proposes a fixed version |
+| [sql-query-reviewer](skills/sql-query-reviewer/SKILL.md) | Reviews a SQL query for correctness and performance problems, and suggests a fixed version |
 
 Want a skill that isn't here? [Open an issue](../../issues/new/choose) or pick one from the [wanted list](CONTRIBUTING.md#wanted-skills).
 
