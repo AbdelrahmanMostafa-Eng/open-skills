@@ -29,6 +29,7 @@ Have an idea that isn't listed? Open an issue with the **New skill** template fi
 5. Try the skill in Claude at least once, and mention in the pull request what you asked and what came back.
 6. Add a row for your skill to the right category table in `README.md` (or start a new category if none fits), and a line to `CHANGELOG.md` under Unreleased.
 7. Open the pull request using the template, and link the issue with `Closes #<number>`.
+8. Keep one pull request open at a time. If you open a second one, the bot closes it automatically; once your first pull request is merged or closed, open a new one with that change (or ask a maintainer to reopen it).
 
 ## What makes a good skill
 

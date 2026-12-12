@@ -12,6 +12,7 @@ const MARKERS = {
   claim: '<!-- open-skills-bot:claim -->',
   prReview: '<!-- open-skills-bot:pr-review -->',
   nextTask: '<!-- open-skills-bot:next-task -->',
+  onePr: '<!-- open-skills-bot:one-pr -->',
 };
 const CLAIM_DAYS = 7;
 const MAX_SUGGESTIONS = 3;
@@ -286,12 +287,47 @@ function readTemplate() {
   try { return fs.readFileSync(file, 'utf8'); } catch { return null; }
 }
 
+// One open pull request per contributor: if the author already has an older
+// open pull request, comment once on this newer one and close it. The older
+// pull request is never touched. Returns the older number, or null.
+async function enforceOnePr(github, context, pr, openPulls) {
+  const { owner, repo } = context.repo;
+  const login = pr.user.login;
+  const older = openPulls
+    .filter((p) => p.number < pr.number && p.state === 'open' && p.user && sameLogin(p.user.login, login))
+    .sort((a, b) => a.number - b.number);
+  for (const candidate of older) {
+    // The list may be stale: only act if the older pull request is still open.
+    let current = null;
+    try {
+      current = (await github.rest.pulls.get({ owner, repo, pull_number: candidate.number })).data;
+    } catch (e) {
+      if (e && e.status === 404) current = null; else throw e;
+    }
+    if (!current || current.state !== 'open') continue;
+    const n = candidate.number;
+    // Close first, so a failed close never leaves a "closing this" comment on an open PR.
+    await github.rest.pulls.update({ owner, repo, pull_number: pr.number, state: 'closed' });
+    const existing = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: pr.number, per_page: 100 });
+    if (!existing.some((c) => c.user && c.user.login === BOT_LOGIN && String(c.body || '').includes(MARKERS.onePr))) {
+      await comment(github, context, pr.number, `${MARKERS.onePr}
+Hi @${login}, thanks for this! We keep it to one open pull request per contributor so reviews stay quick and everyone gets a turn. You already have #${n} open, so I'm closing this one for now. Once #${n} is merged or closed, open a new pull request with this change (or ask a maintainer to reopen this one) and it will be reviewed.`);
+    }
+    return n;
+  }
+  return null;
+}
+
 async function prReview({ github, context, core }, options = {}) {
   const pr = options.pullRequest || context.payload.pull_request;
   if (!pr || pr.state !== 'open' || isBot(pr.user) || isExempt(pr.user.login, pr.author_association, context)) return 'ignored';
   const { owner, repo } = context.repo;
   const login = pr.user.login;
   const lines = [];
+
+  const openPulls = options.openPulls
+    || await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 });
+  if (await enforceOnePr(github, context, pr, openPulls)) return 'one-pr-closed';
 
   const linked = findLinkedIssue(pr.body);
   if (!linked) {
@@ -395,7 +431,7 @@ async function prReviewFromRun({ github, context, core }, options = {}) {
   // Only trust the result of the real validate workflow file.
   const fromValidate = run.path === VALIDATE_WORKFLOW;
   return prReview({ github, context, core }, {
-    ...options, pullRequest: pr, checks: fromValidate ? { conclusion: run.conclusion, url: run.html_url } : null,
+    ...options, pullRequest: pr, openPulls: open, checks: fromValidate ? { conclusion: run.conclusion, url: run.html_url } : null,
   });
 }
 

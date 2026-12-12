@@ -49,6 +49,16 @@ function fakeGithub({ issues = {}, comments = {}, files = [], unassignable = [],
       pulls: {
         listFiles: rec('listFiles', () => ({ data: files })),
         list: rec('pullsList', (p) => ({ data: pulls.filter((x) => x.state === p.state) })),
+        get: rec('pullsGet', (p) => {
+          const pr = pulls.find((x) => x.number === p.pull_number);
+          if (!pr) { const e = new Error('Not Found'); e.status = 404; throw e; }
+          return { data: pr };
+        }),
+        update: rec('pullsUpdate', (p) => {
+          const pr = pulls.find((x) => x.number === p.pull_number);
+          if (pr && p.state) pr.state = p.state;
+          return { data: pr };
+        }),
       },
       repos: {
         listPullRequestsAssociatedWithCommit: rec('assoc', (p) => ({ data: assoc[p.commit_sha] || [] })),
@@ -248,7 +258,7 @@ test('pr-review from workflow_run: finds the fork PR by head sha and adds the ch
   const comments = {};
   const gh = fakeGithub({
     comments, issues: { 7: issue(7, { assignees: [{ login: 'alice' }] }) },
-    pulls: [openPr(49, 'zzz'), openPr(50, 'abc'), openPr(51, 'abc', { head: { sha: 'abc', repo: { full_name: 'mallory/open-skills' } } })],
+    pulls: [openPr(49, 'zzz', { user: { login: 'bob', type: 'User' } }), openPr(50, 'abc'), openPr(51, 'abc', { head: { sha: 'abc', repo: { full_name: 'mallory/open-skills' } } })],
   });
   assert.equal(await bot.prReviewFromRun({ github: gh, context: runCtx(), core }, { templateText: TEMPLATE }), 'created');
   assert.deepEqual(Object.keys(comments), ['50']);
@@ -306,6 +316,67 @@ test('pr-review from workflow_run: no matching PR, push runs, owner and bots are
     assert.equal(await bot.prReviewFromRun({ github: gh2, context: runCtx(), core }), 'ignored');
     assert.ok(!gh2.calls.some((c) => c.name === 'createComment'));
   }
+});
+
+const closedPrs = (gh) => gh.calls.filter((c) => c.name === 'pullsUpdate' && c.p.state === 'closed').map((c) => c.p.pull_number);
+
+test('one open PR: a second PR by the same author is commented on once and closed, no checklist', async () => {
+  const comments = {};
+  const pulls = [openPr(40, 'old'), openPr(50, 'abc', { user: { login: 'Alice', type: 'User' } })];
+  const gh = fakeGithub({ comments, pulls, issues: { 7: issue(7, { assignees: [{ login: 'alice' }] }) } });
+  assert.equal(await bot.prReviewFromRun({ github: gh, context: runCtx(), core }, { templateText: TEMPLATE }), 'one-pr-closed');
+  assert.deepEqual(closedPrs(gh), [50]);
+  assert.equal(pulls[0].state, 'open');
+  assert.equal(comments[50].length, 1);
+  const text = comments[50][0].body;
+  assert.ok(text.startsWith(bot.MARKERS.onePr));
+  assert.match(text, /Hi @Alice, thanks for this! We keep it to one open pull request per contributor/);
+  assert.match(text, /You already have #40 open, so I'm closing this one for now\. Once #40 is merged or closed, open a new pull request with this change/);
+  assert.ok(!Object.values(comments).flat().some((c) => c.body.includes(bot.MARKERS.prReview)));
+  assert.ok(!gh.calls.some((c) => c.name === 'listFiles'));
+  assert.ok(!(comments[40] || []).length);
+
+  // Idempotent: a re-run (for example after a reopen) does not post the comment again.
+  pulls[1].state = 'open';
+  assert.equal(await bot.prReviewFromRun({ github: gh, context: runCtx(), core }, { templateText: TEMPLATE }), 'one-pr-closed');
+  assert.equal(comments[50].length, 1);
+  assert.deepEqual(closedPrs(gh), [50, 50]);
+});
+
+test('one open PR: the older PR gets the checklist as usual', async () => {
+  const comments = {};
+  const pulls = [openPr(40, 'abc'), openPr(50, 'new')];
+  const gh = fakeGithub({ comments, pulls });
+  assert.equal(await bot.prReviewFromRun({ github: gh, context: runCtx(), core }, { templateText: TEMPLATE }), 'created');
+  assert.ok(comments[40][0].body.startsWith(bot.MARKERS.prReview));
+  assert.deepEqual(closedPrs(gh), []);
+  assert.ok(!comments[50]);
+});
+
+test('one open PR: exempt authors and different authors are not closed', async () => {
+  for (const extra of [{ user: { login: OWNER, type: 'User' } }, { author_association: 'MEMBER' }, { author_association: 'COLLABORATOR' }]) {
+    const gh = fakeGithub({ pulls: [openPr(40, 'old', extra), openPr(50, 'abc', extra)] });
+    assert.equal(await bot.prReviewFromRun({ github: gh, context: runCtx(), core }, { templateText: TEMPLATE }), 'ignored');
+    assert.deepEqual(closedPrs(gh), []);
+    assert.ok(!gh.calls.some((c) => c.name === 'createComment'));
+  }
+  const comments = {};
+  const gh = fakeGithub({ comments, pulls: [openPr(40, 'old', { user: { login: 'bob', type: 'User' } }), openPr(50, 'abc')] });
+  assert.equal(await bot.prReviewFromRun({ github: gh, context: runCtx(), core }, { templateText: TEMPLATE }), 'created');
+  assert.deepEqual(closedPrs(gh), []);
+  assert.ok(comments[50][0].body.startsWith(bot.MARKERS.prReview));
+});
+
+test('one open PR: nothing is closed if the older PR was closed in the meantime', async () => {
+  const comments = {};
+  const pulls = [openPr(40, 'old'), openPr(50, 'abc')];
+  const gh = fakeGithub({ comments, pulls });
+  const list = gh.rest.pulls.list;
+  gh.rest.pulls.list = async (p) => { const r = await list(p); pulls[0].state = 'closed'; return r; };
+  assert.equal(await bot.prReviewFromRun({ github: gh, context: runCtx(), core }, { templateText: TEMPLATE }), 'created');
+  assert.deepEqual(closedPrs(gh), []);
+  assert.equal(comments[50].length, 1);
+  assert.ok(comments[50][0].body.startsWith(bot.MARKERS.prReview));
 });
 
 const pushCtx = (after, commits = []) => ({
