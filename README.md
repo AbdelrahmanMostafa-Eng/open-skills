@@ -43,6 +43,7 @@ Every skill here is one Markdown file (`SKILL.md`) plus optional examples. **You
 | Skill | What it does |
 |---|---|
 | [commit-message-writer](skills/commit-message-writer/SKILL.md) | Writes a clear Conventional Commits message from a diff or a description of the change |
+| [pr-description-writer](skills/pr-description-writer/SKILL.md) | Drafts a pull request description from a diff, with the reason, test results and notes for reviewers |
 | [readme-writer](skills/readme-writer/SKILL.md) | Writes or improves a project README from the code and a short description |
 | [error-explainer](skills/error-explainer/SKILL.md) | Explains an error or stack trace in plain words, finds the likely cause and suggests a fix |
 | [unit-test-writer](skills/unit-test-writer/SKILL.md) | Writes focused unit tests (normal, edge and error cases) in the project's own test style |

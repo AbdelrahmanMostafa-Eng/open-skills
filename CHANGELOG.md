@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `pr-description-writer` to draft pull request descriptions from diffs and follow the repository's PR template.
 - New skills: social-post-repurposer, faq-builder, pii-redactor, listing-description-writer, presentation-outliner and dockerfile-reviewer.
 - `scripts/package_skill.py` zips one skill for upload to a Claude app.
 - README: skills grouped by category, badges and a five-minute contributor guide.
