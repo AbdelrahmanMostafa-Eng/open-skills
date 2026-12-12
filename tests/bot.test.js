@@ -8,7 +8,7 @@ const bot = require('../.github/scripts/bot.js');
 const OWNER = 'pkray2012';
 const TEMPLATE = fs.readFileSync(path.join(__dirname, '..', '.github', 'PULL_REQUEST_TEMPLATE.md'), 'utf8');
 
-function fakeGithub({ issues = {}, comments = {}, files = [], unassignable = [] } = {}) {
+function fakeGithub({ issues = {}, comments = {}, files = [], unassignable = [], pulls = [], assoc = {} } = {}) {
   const calls = [];
   let nextId = 100;
   const rec = (name, fn) => async (p) => { calls.push({ name, p }); return fn(p); };
@@ -46,7 +46,13 @@ function fakeGithub({ issues = {}, comments = {}, files = [], unassignable = [] 
             && (!p.assignee || i.assignees.some((a) => a.login === p.assignee))),
         })),
       },
-      pulls: { listFiles: rec('listFiles', () => ({ data: files })) },
+      pulls: {
+        listFiles: rec('listFiles', () => ({ data: files })),
+        list: rec('pullsList', (p) => ({ data: pulls.filter((x) => x.state === p.state) })),
+      },
+      repos: {
+        listPullRequestsAssociatedWithCommit: rec('assoc', (p) => ({ data: assoc[p.commit_sha] || [] })),
+      },
     },
     paginate: async (fn, params) => (await fn(params)).data,
   };
@@ -222,4 +228,132 @@ test('next-task: thanks author and suggests issues, falls back to help wanted', 
   await bot.nextTask({ github: gh2, context: prCtx('', { merged: true }), core });
   assert.match(posted(gh2)[0], /- #3 Issue 3/);
   assert.equal(await bot.nextTask({ github: gh2, context: prCtx('', { merged: false }), core }), 'ignored');
+});
+
+const openPr = (number, sha, extra = {}) => ({
+  number, state: 'open', body: 'Closes #7', user: { login: 'alice', type: 'User' }, author_association: 'CONTRIBUTOR',
+  head: { sha, repo: { full_name: 'alice/open-skills' } }, ...extra,
+});
+const runCtxBase = (run) => ({
+  repo: { owner: OWNER, repo: 'open-skills' },
+  payload: { workflow_run: {
+    event: 'pull_request', path: '.github/workflows/validate.yml', head_sha: 'abc', conclusion: 'success', html_url: 'https://github.com/pkray2012/open-skills/actions/runs/1',
+    head_repository: { full_name: 'alice/open-skills' }, pull_requests: [], ...run,
+  } },
+});
+
+const runCtx = runCtxBase;
+
+test('pr-review from workflow_run: finds the fork PR by head sha and adds the checks line', async () => {
+  const comments = {};
+  const gh = fakeGithub({
+    comments, issues: { 7: issue(7, { assignees: [{ login: 'alice' }] }) },
+    pulls: [openPr(49, 'zzz'), openPr(50, 'abc'), openPr(51, 'abc', { head: { sha: 'abc', repo: { full_name: 'mallory/open-skills' } } })],
+  });
+  assert.equal(await bot.prReviewFromRun({ github: gh, context: runCtx(), core }, { templateText: TEMPLATE }), 'created');
+  assert.deepEqual(Object.keys(comments), ['50']);
+  assert.match(comments[50][0].body, /- \[x\] Checks passed\./);
+  assert.match(comments[50][0].body, /You're assigned to #7/);
+
+  assert.equal(await bot.prReviewFromRun({ github: gh, context: runCtx({ conclusion: 'failure' }), core }, { templateText: TEMPLATE }), 'updated');
+  assert.match(comments[50][0].body, /- \[ \] Checks failed, see the run: https:\/\/github\.com\/pkray2012\/open-skills\/actions\/runs\/1/);
+  assert.equal(comments[50].length, 1);
+
+  for (const [conclusion, text] of [['cancelled', /- \[ \] Checks didn't finish \(cancelled\)\./],
+    ['timed_out', /Checks didn't finish \(timed_out\)/], ['action_required', /Checks didn't finish \(action_required\)/]]) {
+    await bot.prReviewFromRun({ github: gh, context: runCtx({ conclusion }), core }, { templateText: TEMPLATE });
+    assert.match(comments[50][0].body, text);
+  }
+});
+
+test('pr-review from workflow_run: checks line only from validate.yml and not trusted when CI files change', async () => {
+  const comments = {};
+  const gh = fakeGithub({ comments, pulls: [openPr(50, 'abc')] });
+  assert.equal(await bot.prReviewFromRun({ github: gh, context: runCtx({ path: '.github/workflows/evil.yml' }), core },
+    { templateText: TEMPLATE }), 'created');
+  assert.match(comments[50][0].body, /Pull request checklist/);
+  assert.doesNotMatch(comments[50][0].body, /Checks (passed|failed|didn't|ran)/);
+
+  for (const filename of ['.github/scripts/bot.js', 'scripts/validate_skills.py', 'tests/test_validate_skills.py']) {
+    const c2 = {};
+    const gh2 = fakeGithub({ comments: c2, pulls: [openPr(50, 'abc')], files: [{ filename, status: 'modified' }] });
+    await bot.prReviewFromRun({ github: gh2, context: runCtx(), core }, { templateText: TEMPLATE });
+    assert.match(c2[50][0].body, /- \[ \] Checks ran with changes to CI or validator files; a maintainer will confirm the result\./);
+    assert.doesNotMatch(c2[50][0].body, /Checks passed/);
+  }
+});
+
+test('pr-review from workflow_run: head repo must be known on both sides and match', async () => {
+  const noRepo = fakeGithub({ pulls: [openPr(50, 'abc', { head: { sha: 'abc', repo: null } })] });
+  assert.equal(await bot.prReviewFromRun({ github: noRepo, context: runCtx(), core }), 'no-pr');
+  const gh = fakeGithub({ pulls: [openPr(50, 'abc')] });
+  assert.equal(await bot.prReviewFromRun({ github: gh, context: runCtx({ head_repository: null }), core }), 'no-pr');
+  const comments = {};
+  const gh2 = fakeGithub({ comments, pulls: [openPr(50, 'abc')] });
+  assert.equal(await bot.prReviewFromRun({ github: gh2, context: runCtx({ head_repository: { full_name: 'Alice/Open-Skills' } }), core },
+    { templateText: TEMPLATE }), 'created');
+});
+
+test('pr-review from workflow_run: no matching PR, push runs, owner and bots are no-ops', async () => {
+  const gh = fakeGithub({ pulls: [openPr(50, 'other')] });
+  assert.equal(await bot.prReviewFromRun({ github: gh, context: runCtx(), core }), 'no-pr');
+  assert.equal(await bot.prReviewFromRun({ github: gh, context: runCtx({ event: 'push' }), core }), 'ignored');
+  assert.equal(await bot.prReviewFromRun({ github: gh, context: { repo: runCtx().repo, payload: {} }, core }), 'ignored');
+
+  for (const extra of [{ user: { login: OWNER, type: 'User' } }, { user: { login: 'dependabot[bot]', type: 'Bot' } },
+    { author_association: 'COLLABORATOR' }]) {
+    const gh2 = fakeGithub({ pulls: [openPr(50, 'abc', extra)] });
+    assert.equal(await bot.prReviewFromRun({ github: gh2, context: runCtx(), core }), 'ignored');
+    assert.ok(!gh2.calls.some((c) => c.name === 'createComment'));
+  }
+});
+
+const pushCtx = (after, commits = []) => ({
+  repo: { owner: OWNER, repo: 'open-skills' }, sha: after,
+  payload: { after, commits, repository: { default_branch: 'main' } },
+});
+const mergedPr = (number, extra = {}) => ({
+  number, body: 'Fixes #7', user: { login: 'alice', type: 'User' }, author_association: 'CONTRIBUTOR',
+  merged_at: '2026-12-13T00:00:00Z', base: { ref: 'main' }, ...extra,
+});
+
+test('next-task from push: merged PR gets the comment once', async () => {
+  const gh = fakeGithub({ issues: { 7: issue(7), 8: issue(8) }, assoc: { abc: [mergedPr(50)] } });
+  assert.equal(await bot.nextTaskFromPush({ github: gh, context: pushCtx('abc'), core }), 'posted');
+  assert.equal(gh.calls.find((c) => c.name === 'createComment').p.issue_number, 50);
+  assert.match(posted(gh)[0], /Thank you, @alice[\s\S]*- #8 Issue 8/);
+  assert.equal(await bot.nextTaskFromPush({ github: gh, context: pushCtx('abc'), core }), 'already-posted');
+  assert.equal(posted(gh).length, 1);
+});
+
+test('next-task from push: unmerged, other base, owner and maintainers are no-ops', async () => {
+  const gh = fakeGithub({ issues: { 8: issue(8) }, assoc: {
+    a: [mergedPr(50, { merged_at: null })],
+    b: [mergedPr(51, { base: { ref: 'dev' } })],
+    c: [mergedPr(52, { user: { login: OWNER, type: 'User' } })],
+    d: [mergedPr(53, { author_association: 'MEMBER' })],
+    e: [mergedPr(54, { user: { login: 'renovate[bot]', type: 'Bot' } })],
+  } });
+  assert.equal(await bot.nextTaskFromPush({ github: gh, context: pushCtx('a'), core }), 'ignored');
+  assert.equal(await bot.nextTaskFromPush({ github: gh, context: pushCtx('b'), core }), 'ignored');
+  assert.equal(await bot.nextTaskFromPush({ github: gh, context: pushCtx('c'), core }), 'ignored');
+  assert.equal(await bot.nextTaskFromPush({ github: gh, context: pushCtx('d'), core }), 'ignored');
+  assert.equal(await bot.nextTaskFromPush({ github: gh, context: pushCtx('e'), core }), 'ignored');
+  assert.equal(await bot.nextTaskFromPush({ github: gh, context: pushCtx('none'), core }), 'ignored');
+  assert.equal(posted(gh).length, 0);
+});
+
+test('next-task from push: looks at pushed commits and de-duplicates PRs', async () => {
+  const gh = fakeGithub({ issues: { 8: issue(8) }, assoc: {
+    head: [mergedPr(50)], c1: [mergedPr(50)], c2: [mergedPr(60, { user: { login: 'bob', type: 'User' } })],
+  } });
+  const commits = [{ id: 'c1' }, { id: 'c2' }, { id: 'head' }];
+  assert.equal(await bot.nextTaskFromPush({ github: gh, context: pushCtx('head', commits), core }), 'posted');
+  const targets = gh.calls.filter((c) => c.name === 'createComment').map((c) => c.p.issue_number).sort();
+  assert.deepEqual(targets, [50, 60]);
+
+  const many = Array.from({ length: 30 }, (_, i) => ({ id: `x${i}` }));
+  const gh2 = fakeGithub({ assoc: {} });
+  await bot.nextTaskFromPush({ github: gh2, context: pushCtx('head', many), core });
+  assert.equal(gh2.calls.filter((c) => c.name === 'assoc').length, 21);
 });

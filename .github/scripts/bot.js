@@ -1,7 +1,9 @@
 'use strict';
 // Contributor bot for Open Skills. Each exported handler takes
 // { github, context, core } as provided by actions/github-script.
-// All input is read from context.payload; no pull request code is run.
+// All input is read from context.payload and the API; no pull request code is
+// run. The pull request handlers are driven by workflow_run (after `validate`
+// finishes) and push (to main), so no privileged PR trigger is used.
 
 const fs = require('fs');
 const path = require('path');
@@ -13,6 +15,8 @@ const MARKERS = {
 };
 const CLAIM_DAYS = 7;
 const MAX_SUGGESTIONS = 3;
+const VALIDATE_WORKFLOW = '.github/workflows/validate.yml';
+const MAX_PUSH_COMMITS = 20;
 
 const sameLogin = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 const isBot = (user) => !user || user.type === 'Bot' || /\[bot\]$/i.test(user.login || '');
@@ -283,7 +287,7 @@ function readTemplate() {
 }
 
 async function prReview({ github, context, core }, options = {}) {
-  const pr = context.payload.pull_request;
+  const pr = options.pullRequest || context.payload.pull_request;
   if (!pr || pr.state !== 'open' || isBot(pr.user) || isExempt(pr.user.login, pr.author_association, context)) return 'ignored';
   const { owner, repo } = context.repo;
   const login = pr.user.login;
@@ -318,6 +322,26 @@ async function prReview({ github, context, core }, options = {}) {
     .map((m) => m[1]);
   const changed = (name) => files.some((f) => f.filename === name);
 
+  // The validate result is only shown when it comes from the real validate
+  // workflow. If the PR changes CI or validator files, the result could be
+  // faked, so a maintainer confirms it instead.
+  const checks = options.checks;
+  if (checks && checks.conclusion) {
+    const touchesCi = files.some((f) => /^(?:\.github|scripts|tests)\//.test(f.filename)
+      || /^(?:\.github|scripts|tests)\//.test(f.previous_filename || ''));
+    if (touchesCi) {
+      lines.push('- [ ] Checks ran with changes to CI or validator files; a maintainer will confirm the result.');
+    } else if (checks.conclusion === 'success') {
+      lines.push('- [x] Checks passed.');
+    } else if (checks.conclusion === 'failure') {
+      const url = /^https:\/\/github\.com\/[\w.\-/]+$/.test(String(checks.url || '')) ? `: ${checks.url}` : '.';
+      lines.push(`- [ ] Checks failed, see the run${url}`);
+    } else {
+      const what = /^[a-z_]{1,30}$/.test(String(checks.conclusion)) ? checks.conclusion : 'unknown';
+      lines.push(`- [ ] Checks didn't finish (${what}).`);
+    }
+  }
+
   const template = options.templateText !== undefined ? options.templateText : readTemplate();
   if (template) {
     const t = checkTemplate(template, pr.body, { newSkill: newSkills.length > 0 });
@@ -341,7 +365,7 @@ async function prReview({ github, context, core }, options = {}) {
   const body = `${MARKERS.prReview}
 ### Pull request checklist
 
-Thanks for the pull request, @${login}! This is an automatic check. It updates itself when you push or edit the description.
+Thanks for the pull request, @${login}! This is an automatic check. It updates itself each time the checks run on a new push, so edits to the description show up after your next push.
 
 ${lines.join('\n')}
 
@@ -351,8 +375,31 @@ A maintainer will review your pull request soon.`;
   return upsertComment(github, context, pr.number, MARKERS.prReview, body);
 }
 
-async function nextTask({ github, context }) {
-  const pr = context.payload.pull_request;
+// Entry point for the pr-review workflow (on: workflow_run of `validate`).
+// workflow_run.pull_requests is empty for forks, so the open pull request is
+// found by its head commit. The PR body is read from the API at run time, so
+// edits to the description are picked up on the next push (next validate run).
+async function prReviewFromRun({ github, context, core }, options = {}) {
+  const run = context.payload.workflow_run;
+  if (!run || run.event !== 'pull_request' || !run.head_sha) return 'ignored';
+  const { owner, repo } = context.repo;
+  const headRepo = run.head_repository && run.head_repository.full_name;
+  if (!headRepo) return 'no-pr';
+  const open = await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 });
+  const pr = open.find((p) => p.head && p.head.sha === run.head_sha
+    && p.head.repo && sameLogin(p.head.repo.full_name, headRepo));
+  if (!pr) {
+    if (core && core.info) core.info(`No open pull request has head ${run.head_sha}.`);
+    return 'no-pr';
+  }
+  // Only trust the result of the real validate workflow file.
+  const fromValidate = run.path === VALIDATE_WORKFLOW;
+  return prReview({ github, context, core }, {
+    ...options, pullRequest: pr, checks: fromValidate ? { conclusion: run.conclusion, url: run.html_url } : null,
+  });
+}
+
+async function postNextTask(github, context, pr) {
   if (!pr || !pr.merged || isBot(pr.user) || isExempt(pr.user.login, pr.author_association, context)) return 'ignored';
   const { owner, repo } = context.repo;
   const existing = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: pr.number, per_page: 100 });
@@ -370,7 +417,36 @@ ${more}`);
   return 'posted';
 }
 
+async function nextTask({ github, context }) {
+  return postNextTask(github, context, context.payload.pull_request);
+}
+
+// Entry point for the next-task workflow (on: push to main). Finds the merged
+// pull request(s) behind the pushed head commit and thanks each author once.
+async function nextTaskFromPush({ github, context }) {
+  const { owner, repo } = context.repo;
+  const base = (context.payload.repository && context.payload.repository.default_branch) || 'main';
+  const shas = [];
+  const add = (sha) => { if (sha && !/^0+$/.test(sha) && !shas.includes(sha)) shas.push(sha); };
+  add(context.payload.after || context.sha);
+  for (const c of (context.payload.commits || []).slice(-MAX_PUSH_COMMITS)) add(c && c.id);
+  if (!shas.length) return 'ignored';
+  const merged = new Map();
+  for (const sha of shas) {
+    const prs = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit,
+      { owner, repo, commit_sha: sha, per_page: 100 });
+    for (const p of prs || []) {
+      if (p.merged_at && p.base && p.base.ref === base && !merged.has(p.number)) merged.set(p.number, p);
+    }
+  }
+  if (!merged.size) return 'ignored';
+  const results = [];
+  for (const p of merged.values()) results.push(await postNextTask(github, context, { ...p, merged: true }));
+  return results.includes('posted') ? 'posted' : results[0];
+}
+
 module.exports = {
   MARKERS, CLAIM_DAYS, parseCommand, stripNoise, filesFromIssue, findLinkedIssue,
-  parseChecklist, checkTemplate, upsertComment, suggestIssues, claim, prReview, nextTask,
+  parseChecklist, checkTemplate, upsertComment, suggestIssues, claim, prReview, prReviewFromRun,
+  nextTask, nextTaskFromPush,
 };

@@ -1,10 +1,12 @@
 name: next-task
 
 # Thanks the author of a merged pull request and suggests what to pick up next.
-# Only checks out the default branch; never runs PR code.
+# Runs on push to main and finds the merged pull request behind the pushed
+# commit through the API, so no privileged PR trigger is needed.
+# Only checks out the default branch; never runs pull request code.
 on:
-  pull_request_target:
-    types: [closed]
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -13,7 +15,6 @@ permissions:
 
 jobs:
   next-task:
-    if: ${{ github.event.pull_request.merged == true && github.event.pull_request.user.type != 'Bot' && github.event.pull_request.user.login != github.repository_owner }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,4 +26,4 @@ jobs:
         with:
           script: |
             const bot = require('./.github/scripts/bot.js');
-            await bot.nextTask({ github, context, core });
+            await bot.nextTaskFromPush({ github, context, core });

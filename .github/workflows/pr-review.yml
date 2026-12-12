@@ -1,11 +1,15 @@
 name: pr-review
 
 # Posts one status comment on each pull request and keeps it up to date.
-# Uses pull_request_target so it can comment on pull requests from forks,
-# which is why it only checks out the default branch and never runs PR code.
+# Runs after the `validate` workflow finishes for a pull request (workflow_run),
+# so it can comment on pull requests from forks with no privileged PR trigger.
+# It only checks out the default branch and never runs pull request code; the
+# pull request is looked up by its head commit through the API. Edits to the
+# description are picked up on the next push, when validate runs again.
 on:
-  pull_request_target:
-    types: [opened, edited, synchronize, reopened]
+  workflow_run:
+    workflows: [validate]
+    types: [completed]
 
 permissions:
   contents: read
@@ -13,12 +17,12 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: pr-review-${{ github.event.pull_request.number }}
+  group: pr-review-${{ github.event.workflow_run.head_sha }}
   cancel-in-progress: true
 
 jobs:
   review:
-    if: ${{ github.event.pull_request.user.type != 'Bot' && github.event.pull_request.user.login != github.repository_owner }}
+    if: ${{ github.event.workflow_run.event == 'pull_request' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,4 +34,4 @@ jobs:
         with:
           script: |
             const bot = require('./.github/scripts/bot.js');
-            await bot.prReview({ github, context, core });
+            await bot.prReviewFromRun({ github, context, core });
