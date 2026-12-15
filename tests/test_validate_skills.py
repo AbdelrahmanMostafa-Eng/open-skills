@@ -86,6 +86,31 @@ class CheckSkillTests(unittest.TestCase):
             (self.root / "angle").rmdir()
     
 
+    def check_body(self, name, extra):
+        folder = self.make(name, GOOD.format(name=name) + extra)
+        (folder / "my ref.md").write_text("hi", encoding="utf-8")
+        return v.check_skill(folder)
+
+    def test_links_that_are_fine(self):
+        extra = """
+[a](my%20ref.md) [b](<my ref.md>) [c](my%20ref.md#part) [d](#examples)
+[e](https://example.com/x.md) [f](http://example.com) [g](mailto:a@example.com)
+`[h](made-up.md)`
+
+```markdown
+[i](also-made-up.md)
+```
+"""
+        self.assertEqual(self.check_body("good-links", extra), [])
+
+    def test_missing_linked_file(self):
+        problems = self.check_body("bad-link", "\n[ref](reference.md)\n")
+        self.assertEqual(problems, ["link 'reference.md' does not point to a file in the skill folder"])
+
+    def test_link_outside_the_skill_folder(self):
+        (self.root / "other.md").write_text("hi", encoding="utf-8")
+        self.assertEqual(len(self.check_body("outside", "\n[ref](../other.md)\n")), 1)
+
 
 class RepoTests(unittest.TestCase):
     def test_every_skill_in_the_repo_passes(self):

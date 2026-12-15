@@ -8,6 +8,7 @@
 - README: skills grouped by category, badges and a five-minute contributor guide.
 - Contributor bot (GitHub Actions): claim an issue with `/take`, give it back with `/unassign`, an automatic checklist comment on each pull request (posted after the `validate` checks finish, with their result), and next-issue suggestions after a merge. The pull request workflows run on `workflow_run` and `push`, and never run pull request code.
 - Contributor bot: one open pull request per contributor. A newer pull request from someone who already has one open gets a short comment and is closed, and the change can come back as a new pull request once the first is merged or closed. Maintainers are exempt.
+- `scripts/validate_skills.py` fails when `SKILL.md` links to a file that isn't in the skill folder.
 
 ## 0.1.0 (2026-12-04)
 

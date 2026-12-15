@@ -11,12 +11,16 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 NAME_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 NAME_MAX = 64
 DESCRIPTION_MAX = 1024
 RESERVED_WORDS = ("claude", "anthropic")
 EXAMPLES_HEADING = re.compile(r"^##\s+Examples\b", re.MULTILINE)
+CODE = re.compile(r"^[ \t]*(`{3,}|~{3,}).*?^[ \t]*\1[`~]*[ \t]*$|`[^`\n]+`", re.MULTILINE | re.DOTALL)
+LINK = re.compile(r"\]\(\s*(?:<([^>\n]+)>|([^)\s]+))")
+URL = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//|#)", re.IGNORECASE)
 
 
 def parse_frontmatter(text: str) -> tuple[dict[str, str] | None, str]:
@@ -43,6 +47,22 @@ def parse_frontmatter(text: str) -> tuple[dict[str, str] | None, str]:
             value = value[1:-1]
         fields[key.strip()] = value
     return fields, "\n".join(lines[end + 1 :])
+
+
+def missing_links(folder: Path, body: str) -> list[str]:
+    """Return relative link targets that are not files or folders inside the skill folder.
+
+    Links inside code are skipped, since examples often show made-up ones.
+    """
+    missing = []
+    for match in LINK.finditer(CODE.sub("", body)):
+        target = match[1] or match[2]
+        if URL.match(target):
+            continue
+        path = (folder / unquote(target.split("#")[0])).resolve()
+        if not (path.exists() and path.is_relative_to(folder.resolve())):
+            missing.append(target)
+    return missing
 
 
 def check_skill(folder: Path) -> list[str]:
@@ -80,6 +100,9 @@ def check_skill(folder: Path) -> list[str]:
 
     if not EXAMPLES_HEADING.search(body):
         problems.append("SKILL.md needs an '## Examples' section with at least one worked example")
+
+    for target in missing_links(folder, body):
+        problems.append(f"link '{target}' does not point to a file in the skill folder")
     return problems
 
 
