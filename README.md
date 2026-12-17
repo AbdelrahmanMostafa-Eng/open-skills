@@ -1,5 +1,7 @@
 # Open Skills
 
+English | [हिन्दी](docs/README.hi.md)
+
 [![validate](https://github.com/pkray2012/open-skills/actions/workflows/validate.yml/badge.svg)](https://github.com/pkray2012/open-skills/actions/workflows/validate.yml)
 [![good first issues](https://img.shields.io/github/issues/pkray2012/open-skills/good%20first%20issue?label=good%20first%20issues&color=7057ff)](https://github.com/pkray2012/open-skills/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](CONTRIBUTING.md)
