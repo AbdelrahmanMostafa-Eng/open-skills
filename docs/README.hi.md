@@ -52,6 +52,7 @@ Open Skills समुदाय का बनाया हुआ **Claude स्�
 | [merge-conflict-helper](../skills/merge-conflict-helper/SKILL.md) | Git में मर्ज या रीबेस के दौरान टकराव सुलझाती है ताकि दोनों तरफ़ के बदलावों का उद्देश्य बना रहे। |
 | [dockerfile-reviewer](../skills/dockerfile-reviewer/SKILL.md) | Dockerfile की समीक्षा करते समय इमेज का आकार, बिल्ड की गति और सुरक्षा जाँचती है और सुधरा हुआ संस्करण सुझाती है। |
 | [sql-query-reviewer](../skills/sql-query-reviewer/SKILL.md) | SQL क्वेरी में गलत नतीजों या धीमे प्रदर्शन का कारण बनने वाली समस्याएँ ढूँढती है और सुधरी हुई क्वेरी सुझाती है। |
+| [changelog-writer](../skills/changelog-writer/SKILL.md) | कमिट संदेशों या मर्ज की गई पुल रिक्वेस्ट के शीर्षकों से उपयोगकर्ताओं के लिए Keep a Changelog प्रारूप में एक प्रविष्टि लिखती है। |
 
 जिस स्किल की आपको ज़रूरत है, वह यहाँ नहीं है? [नया इश्यू खोलें](https://github.com/pkray2012/open-skills/issues/new/choose) या [ज़रूरी स्किल्स की सूची](../CONTRIBUTING.md#wanted-skills) में से कोई स्किल चुनें।
 
